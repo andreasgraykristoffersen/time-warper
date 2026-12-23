@@ -800,7 +800,7 @@
   ];
   const BOSS_XP = [70, 120, 200, 150, 190, 140, 170, 240, 160];
   // 0 monster spit, then one per boss rank
-  const FLAK_COLORS = ["#ffd166", "#4fd6e8", "#b98cff", "#ff2d55", "#5ce65c"];
+  const FLAK_COLORS = ["#ffd166", "#4fd6e8", "#b98cff", "#ff2d55", "#5ce65c", "#b5179e"];
   const PLATE_SPIN = 0.021;          // how fast the bulwark's plate comes around
   const FREEZE_TICKS = 1.5 * TPS;   // how long the ring's orb holds you still
 
@@ -3798,6 +3798,7 @@
       const dx = player.x - m.x, dy = player.y - m.y, d = Math.hypot(dx, dy) || 1;
 
       if (m.chill > 0) m.chill--;
+      if (m.flash > 0) m.flash--;
       if (m.burn > 0) {                              // incendiary rounds keep eating at it
         m.burn--;
         if (m.t % 10 === 0) {
@@ -3866,7 +3867,7 @@
         const back = toward + Math.PI;
         for (let k = -1; k <= 1; k += 2) {
           const a = back + k * 0.5;
-          flak.push({ x: m.x, y: m.y, vx: Math.cos(a) * 0.42, vy: Math.sin(a) * 0.42, c: 0 });
+          flak.push({ x: m.x, y: m.y, vx: Math.cos(a) * 0.42, vy: Math.sin(a) * 0.42, c: 5 });
         }
       }
       if (def.lob && m.t % def.lob === 0) {
@@ -4172,6 +4173,7 @@
     }
     if (!target) return;
     target.hp -= dmg;
+    target.flash = 6;
     for (let q = 0; q <= 9; q++) {
       const f = q / 9;
       sparks.push({ x: from.x + (target.x - from.x) * f + rnd(-3, 3),
@@ -4216,6 +4218,7 @@
             if (off < 1.05) { dealt *= 0.18; burst(s.x, s.y, "#caf0f8", 4, 2.6); }
           }
           m.hp -= dealt;
+          m.flash = 6;
           if (sst.burn > 0) {                          // incendiary rounds light it up
             m.burn = Math.max(m.burn || 0, 80 + sst.burn * 45);
             m.burnP = Math.max(m.burnP || 0, sst.burn);
@@ -4546,7 +4549,7 @@
         drawMob(view.m[b], view.m[b + 1], view.m[b + 3] | 0, view.m[b + 4], view.m[b + 2], view.m[b + 5]);
       }
     } else {
-      for (const m of mobs) drawMob(m.x, m.y, m.k, m.t, m.hp, m.max);
+      for (const m of mobs) drawMob(m.x, m.y, m.k, m.t, m.hp, m.max, m);
     }
 
     if (!view) {
@@ -4633,6 +4636,17 @@
     if (!view && stats.orbit) drawOrbit();
 
     ctx.restore();   // back to screen space
+
+    if (game.state === "playing" && player.hp === 1) {
+      // on your last heart the edges of the screen beat red
+      const pulse = 0.18 + Math.sin(game.lived * 0.13) * 0.09;
+      const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3,
+                                         W / 2, H / 2, Math.max(W, H) * 0.62);
+      g.addColorStop(0, "rgba(255,45,85,0)");
+      g.addColorStop(1, "rgba(255,45,85," + pulse.toFixed(3) + ")");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
 
     for (const b of shownBosses) drawBossPointer(b);
     if (sticks.size) drawSticks();
@@ -4940,8 +4954,31 @@
     ctx.globalAlpha = 1;
   }
 
-  function drawMob(x, y, k, t, hp, max) {
+  function drawMob(x, y, k, t, hp, max, m) {
     const def = KINDS[k];
+    if (m && def.charge) {
+      const ph = t % def.charge, wind = def.charge - 34;
+      if (ph >= wind && ph < def.charge - 4 && m.lock !== undefined) {
+        const grow = (ph - wind) / 30;                  // the line fills in as it builds up
+        ctx.save();
+        ctx.strokeStyle = def.color;
+        ctx.globalAlpha = 0.35 + grow * 0.5;
+        ctx.lineWidth = 1.5 + grow * 2;
+        ctx.setLineDash([9, 7]);
+        ctx.lineDashOffset = -t * 1.4;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(m.lock) * 330, y + Math.sin(m.lock) * 330);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 0.8;                          // a ring closing in on the moment it goes
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(x, y, def.r + 16 - grow * 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
     if (def.shield) {                                  // the plate, turning as it walks
       const fa = t * PLATE_SPIN;
       ctx.strokeStyle = "#caf0f8"; ctx.lineWidth = 3.4; ctx.globalAlpha = 0.9;
@@ -4958,6 +4995,7 @@
         ctx.fillStyle = def.color;
         ctx.fillRect(x - w / 2, y - def.r - 9, w * clamp(hp / max, 0, 1), 3);
       }
+      hitFlash(x, y, def.r, m);
       return;
     }
     if (artMode === "pixel") {
@@ -4976,6 +5014,7 @@
         ctx.fillStyle = def.color;
         ctx.fillRect(x - w / 2, y - def.r - 8, w * clamp(hp / max, 0, 1), 3);
       }
+      hitFlash(x, y, def.r, m);
       return;
     }
     ctx.save();
@@ -5001,6 +5040,21 @@
       ctx.fillStyle = def.color;
       ctx.fillRect(x - w / 2, y - def.r - 8, w * clamp(hp / max, 0, 1), 3);
     }
+    hitFlash(x, y, def.r, m);
+  }
+
+  /* every hit reads as a hit: a white bloom over whatever was just shot */
+  function hitFlash(x, y, r, m) {
+    if (!m || !(m.flash > 0)) return;
+    const a = m.flash / 6;
+    ctx.save();
+    ctx.globalAlpha = a * 0.75;
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(x, y, r * (1 + (1 - a) * 0.35), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   /* each rank keeps its own colour and silhouette: 5, 6 and 8 points */
